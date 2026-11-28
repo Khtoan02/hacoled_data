@@ -55,3 +55,39 @@ test("Marketing OS assigns tasks idempotently and pulls status back", async ({ p
   expect(pulled.tasks[0]).toMatchObject({ external_id: "CNT-TEST-001", status: "completed", assignee_name: "Nhân viên MOS" });
   expect(pulled.missing).toEqual(["CNT-GONE"]);
 });
+
+test("Marketing OS pulls the whole month's activity, not only its own tasks", async ({ playwright }) => {
+  const owner = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { Origin: baseURL, "x-real-ip": "198.51.100.162" } });
+  const status = await (await owner.get("/api/auth/status")).json();
+  if (status.needsSetup)
+    expect((await owner.post("/api/auth/setup", { data: { name: "Khánh Toàn", email: "owner@example.test", password: ownerPassword, setupToken: "isolated-test-setup-token" } })).status()).toBe(200);
+  else expect((await owner.post("/api/auth/login", { data: { password: ownerPassword } })).status()).toBe(200);
+  await owner.post("/api/members", { data: { name: "Nhân viên MOS", email: "mos-staff@mos.test", role: "marketing_staff", password: "Mos-staff-password-2026!" } });
+  const bot = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` } });
+  const ref = await (await bot.get("/api/integrations/marketing-os?kind=reference")).json();
+  const staff = ref.members.find((m: { email: string }) => m.email === "mos-staff@mos.test");
+
+  // Việc giao trực tiếp trên web (không qua Marketing OS), hoàn thành ngay trong tháng
+  const created = await owner.post("/api/tasks", { data: { title: "Việc giao trên web cho báo cáo tháng", assignee_id: staff.id, due_at: new Date(Date.now() + 3600000).toISOString(), output_type: "other", planned_quantity: 1, brief: { content_direction: "Tổng hợp số liệu tháng", notes: "Giao trên web" } } });
+  expect(created.status()).toBe(201);
+  const webId = (await created.json()).id;
+  expect((await owner.patch("/api/tasks", { data: { id: webId, status: "completed" } })).status()).toBe(200);
+
+  const month = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit" }).format(new Date());
+  const res = await bot.get(`/api/integrations/marketing-os?kind=activity&month=${month}`);
+  expect(res.status()).toBe(200);
+  const body = await res.json();
+  expect(body.month).toBe(month);
+  const row = body.tasks.find((t: { id: string }) => t.id === webId);
+  expect(row).toMatchObject({ status: "completed", assignee_name: "Nhân viên MOS", external_source: null });
+  expect(body.performance.summary.completed).toBeGreaterThanOrEqual(1);
+  expect(body.performance.people.some((p: { name: string }) => p.name === "Nhân viên MOS")).toBe(true);
+  expect(Array.isArray(body.kpis)).toBe(true);
+  const raw = JSON.stringify(body);
+  expect(raw).not.toContain("password");
+  expect(raw).not.toContain("mos-staff@mos.test");
+
+  expect((await bot.get("/api/integrations/marketing-os?kind=activity&month=2026-13")).status()).toBe(400);
+  const anon = await playwright.request.newContext({ baseURL });
+  expect((await anon.get(`/api/integrations/marketing-os?kind=activity&month=${month}`)).status()).toBe(401);
+});

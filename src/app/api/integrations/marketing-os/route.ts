@@ -4,6 +4,8 @@
  *
  * GET  ?kind=reference          → nhân sự marketing, kênh, loại sản phẩm, KPI tháng hiện tại
  * GET  ?kind=tasks[&ids=a,b]    → việc do Marketing OS giao: trạng thái, kết quả, đánh giá
+ * GET  ?kind=activity&month=YYYY-MM → toàn bộ hoạt động tháng (mọi việc, không chỉ việc từ Marketing OS):
+ *                                 hiệu suất (cùng cách tính với trang Báo cáo), tiến độ KPI, danh sách việc
  * POST {tasks:[...]} (≤ 50)     → tạo việc; cùng external_id gửi lại trả về việc cũ, không tạo trùng
  *
  * Mọi việc đi qua cùng quy tắc kiểm tra với /api/tasks, tự nối KPI theo hạn,
@@ -12,8 +14,12 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { apiError, database, RequestError } from "../../../../lib/auth/server";
+import type { Member } from "../../../../lib/auth/types";
 import { requireIntegration } from "../../../../lib/integration-auth";
-import { currentMonth, SELECTABLE_OUTPUT_TYPES } from "../../../../lib/kpis";
+import { currentMonth, SELECTABLE_OUTPUT_TYPES, validMonth, type Kpi } from "../../../../lib/kpis";
+import { scopedKpiData } from "../../../../lib/kpi-data";
+import { summarizePerformance } from "../../../../lib/performance";
+import { performanceTasks } from "../../../../lib/performance-data";
 import { schedulePush } from "../../../../lib/push-delivery";
 import { fields, validateBrief } from "../../../../lib/task-fields";
 import { resolveDeadlineKpi } from "../../../../lib/task-kpi";
@@ -30,7 +36,7 @@ const TASK_KEYS = ["title", "description", "assignee_id", "channel_ids", "due_at
 
 export async function GET(req: NextRequest) {
   try {
-    await requireIntegration(req);
+    const actor = await requireIntegration(req);
     const sql = database();
     const kind = req.nextUrl.searchParams.get("kind") ?? "tasks";
     if (kind === "reference") {
@@ -51,6 +57,7 @@ export async function GET(req: NextRequest) {
         { headers: NO_STORE },
       );
     }
+    if (kind === "activity") return NextResponse.json(await activity(req, actor), { headers: NO_STORE });
     if (kind !== "tasks") throw new RequestError("Loại dữ liệu không hợp lệ.");
     await ensureTaskReviewSchema();
     const idsParam = req.nextUrl.searchParams.get("ids");
@@ -78,6 +85,46 @@ export async function GET(req: NextRequest) {
   } catch (error) {
     return apiError(error);
   }
+}
+
+/** Hoạt động một tháng, nhìn bằng quyền của tài khoản đứng tên (Leader/Giám đốc → toàn bộ). */
+async function activity(req: NextRequest, actor: Member) {
+  const month = req.nextUrl.searchParams.get("month") || currentMonth();
+  if (!validMonth(month)) throw new RequestError("Tháng không hợp lệ (YYYY-MM).");
+  await ensureTaskReviewSchema();
+  const start = `${month}-01`;
+  const [data, perfTasks, tasks] = await Promise.all([
+    scopedKpiData(actor, "all"),
+    performanceTasks(actor),
+    database()`SELECT t.id, t.title, t.status, t.priority, t.output_type, t.planned_quantity, t.delivered_quantity,
+        t.due_at, t.created_at, t.completed_at, to_char(t.delivered_on,'YYYY-MM-DD') AS delivered_on,
+        t.review_status, t.review_comment, t.reviewer_name, t.reviewed_at, t.external_source, t.external_id,
+        left(t.result_text, 600) AS result_text, jsonb_array_length(t.evidence_links)::int AS evidence_count,
+        COALESCE(t.brief->>'content_pillar','') AS content_pillar, t.kpi_id IS NOT NULL AS in_kpi,
+        m.name AS assignee_name, m.role AS assignee_role, cr.name AS created_by_name, c.name AS channel_name, c.platform AS channel_platform
+      FROM app_tasks t JOIN app_members m ON m.id=t.assignee_id JOIN app_members cr ON cr.id=t.created_by
+        LEFT JOIN app_social_channels c ON c.id=t.channel_id
+      WHERE ((t.due_at AT TIME ZONE 'Asia/Ho_Chi_Minh') >= ${start}::date AND (t.due_at AT TIME ZONE 'Asia/Ho_Chi_Minh') < ${start}::date + interval '1 month')
+         OR (COALESCE(t.delivered_on,(t.completed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) >= ${start}::date AND COALESCE(t.delivered_on,(t.completed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) < ${start}::date + interval '1 month' AND t.status='completed')
+         OR (t.due_at IS NULL AND (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') >= ${start}::date AND (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') < ${start}::date + interval '1 month')
+      ORDER BY t.due_at NULLS LAST, t.created_at LIMIT 1500`,
+  ]);
+  const kpis = data.kpis as unknown as Kpi[];
+  const performance = summarizePerformance(perfTasks, kpis, month);
+  return {
+    month,
+    origin: req.nextUrl.origin,
+    performance,
+    kpis: kpis
+      .filter((k) => k.month === month && k.active)
+      .map((k) => ({
+        id: k.id, person: k.assignee_name, channel: k.channel_name, output_type: k.output_type,
+        target: k.target, planned: k.planned, delivered: k.delivered, task_count: k.task_count, completed_tasks: k.completed_tasks,
+      })),
+    tasks,
+    truncated: tasks.length >= 1500,
+    at: new Date().toISOString(),
+  };
 }
 
 type Outcome = { external_id: string; ok: boolean; created?: boolean; id?: string; error?: string };
