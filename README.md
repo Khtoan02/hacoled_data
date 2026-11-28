@@ -81,3 +81,9 @@ Thông báo nội bộ: chuông trên thanh đầu trang báo việc mới, hoà
 Công việc hỗ trợ xóa hàng loạt có kiểm tra phiên bản, To-do theo hạn và dán/chọn/kéo thả ảnh kết quả riêng tư. Xem [luồng thao tác và lưu trữ ảnh](docs/TASK_WORKFLOWS.md).
 
 Web Push cho chat/công việc/KPI: bật riêng trên từng thiết bị từ chuông hoặc hồ sơ. Xem [cấu hình khóa, CRON_SECRET và kiểm thử](docs/WEB_PUSH.md); `npm run push:setup` tạo file cấu hình bí mật riêng trên máy (không commit).
+
+## Kết nối Marketing OS (giao việc từ hệ thống kế hoạch cá nhân)
+
+`/api/integrations/marketing-os` cho phép Marketing OS của Leader giao việc vào hệ thống và kéo trạng thái, kết quả và đánh giá về. API xác thực bằng `Authorization: Bearer <MARKETING_OS_TOKEN>`; mọi việc do API tạo đứng tên tài khoản `MARKETING_OS_ACTOR_EMAIL` (phải là Leader Marketing hoặc Giám đốc đang hoạt động). Thiếu một trong hai biến thì API trả 503.
+
+Việc tạo qua API đi qua cùng bước kiểm tra với `/api/tasks` (dùng chung `src/lib/task-fields.ts`), tự nối KPI theo hạn và kích hoạt thông báo, web push. Mỗi việc mang mã gốc `external_id`; gửi lại cùng mã không tạo việc trùng. Cần migration `020-external-task-links.sql`. Hướng dẫn cấu hình đầy đủ nằm ở `docs/HACOLED-DATA-INTEGRATION.md` trong repo Marketing OS. Kiểm thử: `tests/marketing-os-integration.spec.ts`.

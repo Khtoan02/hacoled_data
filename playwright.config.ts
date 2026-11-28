@@ -27,6 +27,8 @@ export default defineConfig({
         CRON_SECRET: "isolated-push-cron-secret",
         ADMIN_SETUP_TOKEN: "isolated-test-setup-token",
         SOCIAL_CREDENTIALS_KEY: "11".repeat(32),
+        MARKETING_OS_TOKEN: "isolated-marketing-os-token-0123456789abcdef",
+        MARKETING_OS_ACTOR_EMAIL: "owner@example.test",
       },
       timeout: 90000,
     },
